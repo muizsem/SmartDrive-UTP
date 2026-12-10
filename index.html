@@ -85,6 +85,8 @@ h1,h2,h3,p{margin:0}
 .seg{display:flex;background:var(--soft);border-radius:16px;padding:4px;gap:4px}
 .seg button{flex:1;min-height:44px;border:0;border-radius:12px;background:transparent;font-size:14px;font-weight:700;color:var(--muted)}
 .seg button[aria-pressed="true"]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px var(--shade)}
+input{width:100%;min-height:48px;border:2px solid var(--border);border-radius:14px;background:var(--bg);padding:0 14px;font:inherit;font-size:14px;font-weight:500;color:inherit}
+input::placeholder{color:var(--muted)}
 textarea{width:100%;height:88px;resize:none;border:2px solid var(--border);border-radius:16px;background:var(--bg);padding:12px 14px;font-size:14px;font-weight:500;line-height:1.4}
 textarea::placeholder{color:var(--muted)}
 .badge{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--ecs);color:var(--eco);white-space:nowrap}
@@ -2414,19 +2416,39 @@ var TICK=2000; /* demo speed: 1 simulated minute = 2 seconds */
 var KEY='sd-test-v1';
 
 function rd(){try{return JSON.parse(localStorage.getItem(KEY)||'{}');}catch(e){return {};}}
-function wr(){try{localStorage.setItem(KEY,JSON.stringify({theme:S.theme,tester:S.tester,history:S.history}));}catch(e){}}
+function wr(){try{localStorage.setItem(KEY,JSON.stringify({theme:S.theme,tester:S.tester,history:S.history,cfg:S.cfg}));}catch(e){}}
 function seed(){var n=Date.now(),h=3600000;return [
  {id:'S1',ts:n-2*h,from:1,to:2,buggy:'UTP-AV-04',status:'done',rating:5,tags:[1],issue:'',sample:true},
  {id:'S2',ts:n-26*h,from:0,to:3,buggy:'UTP-AV-01',status:'done',rating:4,tags:[0],issue:'',sample:true},
  {id:'S3',ts:n-50*h,from:3,to:1,buggy:'UTP-AV-03',status:'done',rating:4,tags:[],issue:'',sample:true},
  {id:'S4',ts:n-75*h,from:0,to:2,buggy:'UTP-AV-05',status:'cancelled',rating:0,tags:[],issue:'',sample:true}];}
 var saved=rd();
-var S={screen:'home',theme:saved.theme||'system',tester:saved.tester||('T-'+(1000+Math.floor(Math.random()*9000))),
+var S={cfg:saved.cfg||{url:'',pub:''},screen:'home',theme:saved.theme||'system',tester:saved.tester||('T-'+(1000+Math.floor(Math.random()*9000))),
  history:saved.history||seed(),draft:{dest:1,pickup:0,pax:1,buggy:FLEET[1]},ride:null,filter:'all',
  rating:4,tags:[0],issue:'',stopReq:false,sent:false,confirmReset:false,report:null};
 var timers=[];function clr(){timers.forEach(clearInterval);timers=[];}
 function $(s){return document.querySelector(s);}
 function esc(t){return String(t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+
+
+/* live ThingsBoard data (read-only, through a Public customer) */
+var LIVE={mode:'sim',msg:'Simulation. Not connected to ThingsBoard.',fleet:[],token:'',cid:'',devs:[],timer:0,t:0};
+function fleet(){return LIVE.mode==='live'&&LIVE.fleet.length?LIVE.fleet:FLEET.map(function(f){return {id:f.id,bat:f.bat,speed:18,online:true};});}
+function base(){return (S.cfg.url||'').replace(/\/+$/,'');}
+function login(){return fetch(base()+'/api/auth/login/public',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({publicId:S.cfg.pub})}).then(function(r){if(!r.ok)throw new Error('login '+r.status);return r.json();}).then(function(j){LIVE.token=j.token;LIVE.cid='';try{var p=j.token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');LIVE.cid=JSON.parse(atob(p)).customerId||'';}catch(e){}});}
+function tb(path,retried){return fetch(base()+path,{headers:{'X-Authorization':'Bearer '+LIVE.token}}).then(function(r){if(r.status===401&&!retried)return login().then(function(){return tb(path,true);});if(!r.ok)throw new Error('http '+r.status);return r.json();});}
+function discover(){if(!LIVE.cid)throw new Error('nocustomer');return tb('/api/customer/'+LIVE.cid+'/devices?pageSize=100&page=0').then(function(j){var out=[];(j.data||[]).forEach(function(d){var m=/^UTP_AV(?:_?0?([1-5]))?$/i.exec(d.name);if(m)out.push({id:d.id.id,n:m[1]||'1'});});LIVE.devs=out;if(!out.length)throw new Error('nodevices');});}
+function poll(){return Promise.all(LIVE.devs.map(function(d){return tb('/api/plugins/telemetry/DEVICE/'+d.id+'/values/timeseries?keys=soc,speed').then(function(j){var so=j.soc&&j.soc[0],sp=j.speed&&j.speed[0],ts=Math.max(so?so.ts:0,sp?sp.ts:0);return {id:'UTP-AV-0'+d.n,bat:so?Math.round(parseFloat(so.value)):0,speed:sp?Math.round(parseFloat(sp.value)):0,online:Date.now()-ts<60000&&!!so,ts:ts};});})).then(function(a){a.sort(function(x,y){return x.id<y.id?-1:1;});LIVE.fleet=a;LIVE.t=Date.now();LIVE.mode='live';LIVE.msg='Live. '+a.filter(function(x){return x.online;}).length+' of '+a.length+' buggies online.';applyLive();});}
+function explain(e){var m=String(e&&e.message||e);if(/^login/.test(m))return 'Login failed. Check the Public ID.';if(m==='nodevices')return 'Connected, but no UTP_AV devices were found. Assign the devices to the Public customer.';if(m==='nocustomer')return 'Login worked, but the ID is not a Public customer.';if(/^http 40[13]/.test(m))return 'The server refused access. Check that the devices belong to the Public customer.';if(/Failed to fetch|NetworkError|Load failed/i.test(m))return 'Could not reach the server. Check the address, that it starts with https://, and that it allows this website.';return 'Connection problem: '+m;}
+function stopLive(){clearInterval(LIVE.timer);LIVE.timer=0;}
+function onErr(e){LIVE.mode='error';LIVE.msg=explain(e);applyLive();}
+function connect(){stopLive();LIVE.fleet=[];if(!S.cfg.url||!S.cfg.pub){LIVE.mode='sim';LIVE.msg='Simulation. Not connected to ThingsBoard.';applyLive();return Promise.resolve();}
+ LIVE.mode='connecting';LIVE.msg='Connecting…';applyLive();
+ return login().then(discover).then(poll).then(function(){LIVE.timer=setInterval(function(){poll().catch(function(e){if(LIVE.mode==='live'){LIVE.mode='error';LIVE.msg='Connection lost. Retrying…';applyLive();}});},3000);}).catch(onErr);}
+function pillText(){var f=fleet(),n=f.filter(function(x){return x.online;}).length;return LIVE.mode==='live'?n+' of '+f.length+' buggies online':'Nearest buggy 3 min away';}
+function applyLive(){var e=$('#lstat');if(e)e.textContent=LIVE.msg;var hp=$('#hpill');if(hp)hp.textContent=pillText();
+ var f=fleet();[S.draft&&S.draft.buggy,S.ride&&S.ride.buggy].forEach(function(b){if(!b||LIVE.mode!=='live')return;var m=f.filter(function(x){return x.id===b.id;})[0];if(m){b.bat=m.bat;b.speed=m.speed;}});
+ var b=S.ride?S.ride.buggy:S.draft.buggy;[['cbat',b&&b.bat+'%'],['tbat',b&&b.bat+'%'],['bspd',b&&(b.speed||18)+' km/h']].forEach(function(x){var el=$('#'+x[0]);if(el&&x[1])el.textContent=x[1];});}
 
 /* icons */
 var I={
@@ -2454,7 +2476,7 @@ function fmtWhen(ts){var d=new Date(ts),n=new Date(),p=function(x){return (x<10?
 function greet(){var h=new Date().getHours();return h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function toast(m){var t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(function(){t.hidden=true;},2600);}
 function rideMin(a,b){return RIDE[b]||6;}
-function pickBuggy(){var ok=FLEET.filter(function(f){return f.bat>=60;});return ok[Math.floor(Math.random()*ok.length)];}
+function pickBuggy(){var f=fleet().filter(function(x){return x.online&&x.bat>=60;});if(!f.length)f=fleet().filter(function(x){return x.online;});if(!f.length)return null;var p=f[Math.floor(Math.random()*f.length)];return {id:p.id,bat:p.bat,speed:p.speed||18};}
 function fixPickup(){if(S.draft.pickup===S.draft.dest)S.draft.pickup=S.draft.dest===0?1:0;}
 function addTrip(status,extra){var r=S.ride;if(!r)return;S.history.unshift(Object.assign({id:r.id,ts:Date.now(),from:r.pickup,to:r.dest,buggy:r.buggy.id,status:status,rating:0,tags:[],issue:''},extra||{}));wr();}
 
@@ -2467,7 +2489,7 @@ function mapTrack(){return '<svg viewBox="0 0 390 430" width="100%" height="100%
 function vHome(){
  var list=DESTS.map(function(i){var s=STOPS[i],on=S.draft.dest===i;return '<button class="stop" data-a="dest" data-v="'+i+'" aria-pressed="'+on+'"><span class="ic">'+ic('pin',22,'var(--acc-ink)')+'</span><span class="tx"><span class="t15">'+s.name+'</span><span class="t12 muted" style="font-weight:500">'+HOME_NOTE[i]+'</span></span><span class="radio"></span></button>';}).join('');
  return '<div class="scr"><div class="body"><div class="row between"><div><p class="t14 muted">'+greet()+'</p><h1 class="h-title" tabindex="-1" style="font-size:28px;margin-top:2px">Where are you<br>headed?</h1></div><div class="row" style="gap:10px"><button class="circle-btn" data-a="go" data-v="profile" aria-label="Your profile">'+ic('user',22,'var(--ink)',1.9)+'</button></div></div>'
- +'<div style="height:176px;border-radius:24px;overflow:hidden;position:relative;flex-shrink:0">'+mapHome()+'<span style="position:absolute;left:12px;top:12px;background:var(--card);border-radius:999px;padding:7px 12px;font-size:12px;font-weight:700;display:flex;align-items:center;gap:7px;box-shadow:0 1px 3px var(--shade)"><span style="width:8px;height:8px;border-radius:4px;background:var(--eco)"></span>Nearest buggy 3 min away</span></div>'
+ +'<div style="height:176px;border-radius:24px;overflow:hidden;position:relative;flex-shrink:0">'+mapHome()+'<span style="position:absolute;left:12px;top:12px;background:var(--card);border-radius:999px;padding:7px 12px;font-size:12px;font-weight:700;display:flex;align-items:center;gap:7px;box-shadow:0 1px 3px var(--shade)"><span style="width:8px;height:8px;border-radius:4px;background:var(--eco)"></span><span id="hpill">'+pillText()+'</span></span></div>'
  +'<h2 class="h2">Popular stops</h2><div style="display:flex;flex-direction:column;gap:10px">'+list+'</div></div>'
  +'<div class="foot" style="padding-top:0"><button class="btn btn-p" data-a="toConfirm">Continue</button></div>'+tabs('home')+'</div>';}
 
@@ -2478,7 +2500,7 @@ function vConfirm(){
  +'<div class="card row" style="padding:10px 16px;border-radius:20px">'+ic('flag',22,'var(--eco)',2)+'<div style="flex:1"><p class="t12 muted">Drop-off</p><p style="font-size:16px;font-weight:800">'+dest.name+'</p></div><button data-a="go" data-v="home" style="background:none;border:0;color:var(--acc-ink);font-size:13px;font-weight:700;min-height:44px;padding:0 4px">Change</button></div>'
  +'<h2 class="h2">Pickup checkpoint</h2><div style="display:flex;flex-direction:column;gap:10px">'+cps+'</div>'
  +'<div class="stats"><div class="card" style="border-radius:20px"><p class="t12 muted">Ride time</p><p class="stat-v">'+rideMin(d.pickup,d.dest)+' min</p></div><div class="card" style="border-radius:20px"><p class="t12 muted">Pickup in</p><p class="stat-v">'+pk.eta+' min</p></div><div class="card" style="border-radius:20px"><p class="t12 muted">Seats</p><p class="stat-v">'+d.pax+'</p></div></div>'
- +'<div class="card row" style="gap:14px"><div style="width:56px;height:56px;border-radius:16px;background:var(--acs);display:flex;align-items:center;justify-content:center;flex-shrink:0">'+car(32)+'</div><div style="flex:1"><p style="font-size:16px;font-weight:800">'+b.id+'</p><p class="t12" style="color:var(--eco);font-weight:700;margin-top:3px">Rechargeable battery</p></div><div style="text-align:right"><p style="font-size:16px;font-weight:800">'+b.bat+'%</p><p class="t12 muted">Battery</p></div></div>'
+ +'<div class="card row" style="gap:14px"><div style="width:56px;height:56px;border-radius:16px;background:var(--acs);display:flex;align-items:center;justify-content:center;flex-shrink:0">'+car(32)+'</div><div style="flex:1"><p style="font-size:16px;font-weight:800">'+b.id+'</p><p class="t12" style="color:var(--eco);font-weight:700;margin-top:3px">Rechargeable battery</p></div><div style="text-align:right"><p id="cbat" style="font-size:16px;font-weight:800">'+b.bat+'%</p><p class="t12 muted">Battery</p></div></div>'
  +'<div class="card row between"><div><p style="font-size:16px;font-weight:800">Passengers</p><p class="t12 muted">Seats held for you</p></div><div class="row" style="gap:12px"><button class="circle-btn" style="width:44px;height:44px;background:var(--soft);border:0;font-size:22px;font-weight:700" data-a="pax" data-v="-1" aria-label="Fewer passengers">&minus;</button><span style="font-size:22px;font-weight:800;min-width:20px;text-align:center">'+d.pax+'</span><button class="circle-btn" style="width:44px;height:44px;background:var(--acc);color:var(--on-acc);border:0;font-size:22px;font-weight:700" data-a="pax" data-v="1" aria-label="More passengers">+</button></div></div></div>'
  +'<div class="foot"><button class="btn btn-p" data-a="start">Confirm request</button></div></div>';}
 
@@ -2487,7 +2509,7 @@ function vTrack(){
  return '<div class="scr"><div style="height:42%;min-height:230px;position:relative;flex-shrink:0">'+mapTrack()
  +'<div style="position:absolute;left:16px;top:16px">'+back('cancelAsk').replace('class="circle-btn"','class="circle-btn" style="box-shadow:0 1px 3px var(--shade)"')+'</div><span style="position:absolute;left:76px;top:24px;background:var(--card);border-radius:999px;padding:8px 14px;font-size:12px;font-weight:700;box-shadow:0 1px 3px var(--shade)">Pickup: '+pk.name+'</span></div>'
  +'<div class="sheet"><div class="grab"></div><div class="body"><div class="row between" style="align-items:flex-end"><div><p class="t13" style="color:var(--eco)">Buggy on the way</p><h1 id="eta" class="h-title" tabindex="-1" style="font-size:30px;margin-top:2px"></h1></div><p id="dist" class="t13 muted" style="padding-bottom:4px"></p></div><div class="bar"><i id="pbar"></i></div>'
- +'<div class="row" style="gap:14px;padding:12px;border-radius:20px;background:var(--bg)"><div style="width:52px;height:52px;border-radius:16px;background:var(--card);display:flex;align-items:center;justify-content:center;flex-shrink:0">'+car(30)+'</div><div style="flex:1"><p style="font-size:16px;font-weight:800">'+r.buggy.id+'</p><p class="t12 muted">Autonomous electric buggy</p></div><div style="text-align:right"><p style="font-size:16px;font-weight:800">'+r.buggy.bat+'%</p><p class="t12 muted">Battery</p></div></div>'
+ +'<div class="row" style="gap:14px;padding:12px;border-radius:20px;background:var(--bg)"><div style="width:52px;height:52px;border-radius:16px;background:var(--card);display:flex;align-items:center;justify-content:center;flex-shrink:0">'+car(30)+'</div><div style="flex:1"><p style="font-size:16px;font-weight:800">'+r.buggy.id+'</p><p class="t12 muted">Autonomous electric buggy</p></div><div style="text-align:right"><p id="tbat" style="font-size:16px;font-weight:800">'+r.buggy.bat+'%</p><p class="t12 muted">Battery</p></div></div>'
  +'<div style="display:flex;flex-direction:column;gap:6px">'+['Request accepted','Buggy driving to you','Arrive at '+pk.name].map(function(l,i){return '<div class="row" style="min-height:26px;gap:12px"><span class="dot '+(i===0?'done':i===1?'now':'')+'"></span><span class="t14" style="'+(i===1?'font-weight:800;':'color:var(--muted)')+'">'+l+'</span></div>';}).join('')+'</div>'
  +'</div>'
  +'<div class="foot"><button class="btn btn-p" data-a="arrive">Buggy has arrived</button><button class="btn btn-s" data-a="cancelAsk">Cancel request</button></div></div></div>';}
@@ -2510,7 +2532,7 @@ function vBoard(){var r=S.ride,dest=STOPS[r.dest],pk=STOPS[r.pickup];
  var rows=order.map(function(si,i){var k=i===0?'p':i===1?'n':'o',last=i===order.length-1;
   return '<div class="step"><div class="rail"><span class="dot" style="'+(k==='p'?'background:var(--eco);border-color:var(--eco)':k==='n'?'background:var(--acc-ink);border-color:var(--acc-ink)':'background:var(--border);border-color:var(--border)')+'"></span>'+(last?'':'<span class="line" style="'+(i===0?'background:var(--eco)':'')+'"></span>')+'</div><div class="row between" style="flex:1;padding-bottom:'+(last?4:16)+'px;margin-top:-3px;gap:8px"><span style="font-size:15px;'+(k==='p'?'font-weight:800':k==='n'?'font-weight:800;color:var(--acc-ink)':'font-weight:600;color:var(--muted)')+'">'+STOPS[si].name+'</span>'+(k==='p'?'<span class="t12" style="color:var(--eco);font-weight:700;white-space:nowrap">Picked up</span>':k==='n'?'<span class="t12" style="color:var(--acc-ink);font-weight:800;white-space:nowrap">Next stop</span>':'')+'</div></div>';}).join('');
  return '<div class="scr"><div class="body"><div class="row between"><div class="row"><div style="width:48px;height:48px;border-radius:16px;background:var(--card);box-shadow:0 1px 3px var(--shade);display:flex;align-items:center;justify-content:center;flex-shrink:0">'+car(28)+'</div><div><p style="font-size:17px;font-weight:800">'+r.buggy.id+'</p><p class="t12 muted">Autonomous &middot; '+r.pax+(r.pax>1?' passengers':' passenger')+'</p></div></div><span class="pill" style="padding:8px 12px">Trip in progress</span></div>'
- +'<div style="background:var(--acc);color:var(--on-acc);border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;gap:6px"><p class="t12" style="opacity:.85;font-weight:700">Next stop</p><h1 tabindex="-1" style="font-size:22px;font-weight:800;letter-spacing:-.02em;line-height:1.15">'+dest.name+'</h1><div class="row between" style="margin-top:2px"><p id="bstat" style="font-size:14px;font-weight:700"></p><span style="background:rgba(255,255,255,.2);border-radius:10px;padding:6px 12px;font-size:13px;font-weight:700">18 km/h</span></div></div>'
+ +'<div style="background:var(--acc);color:var(--on-acc);border-radius:20px;padding:16px 18px;display:flex;flex-direction:column;gap:6px"><p class="t12" style="opacity:.85;font-weight:700">Next stop</p><h1 tabindex="-1" style="font-size:22px;font-weight:800;letter-spacing:-.02em;line-height:1.15">'+dest.name+'</h1><div class="row between" style="margin-top:2px"><p id="bstat" style="font-size:14px;font-weight:700"></p><span style="background:rgba(255,255,255,.2);border-radius:10px;padding:6px 12px;font-size:13px;font-weight:700"><span id="bspd">'+(r.buggy.speed||18)+' km/h</span></span></div></div>'
  +'<div style="height:134px;border-radius:20px;overflow:hidden;background:var(--map);flex-shrink:0"><svg viewBox="0 0 350 134" width="100%" height="134" preserveAspectRatio="xMidYMid slice" aria-hidden="true" style="display:block"><ellipse cx="296" cy="30" rx="44" ry="26" fill="var(--water)"/><path id="bpath" d="M26 96C110 26 232 26 322 82" fill="none" stroke="var(--acc-ink)" stroke-width="3.5" stroke-linecap="round"/><circle cx="322" cy="82" r="6" fill="var(--acc-ink)"/><g id="bmark" transform="translate(26 96)"><rect x="-13" y="-10" width="26" height="20" rx="7" fill="var(--ecb,#0F7B55)"/><path d="M-7-3h14M-5 4h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></g></svg></div>'
  +'<div class="card" style="border-radius:20px;padding:16px 18px 6px"><h2 style="font-size:15px;font-weight:800;margin-bottom:12px">Your route</h2>'+rows+'</div></div>'
  +'<div class="foot"><button id="bstop" class="btn btn-p" data-a="stopreq" aria-pressed="false"></button><div class="row" style="gap:10px"><button class="btn btn-o" style="min-height:52px;flex:1" data-a="support">Call support</button><button class="btn btn-d" style="min-height:52px;flex:1" data-a="finish">Arrive at stop</button></div></div></div>';}
@@ -2540,6 +2562,7 @@ function vProf(){
  return '<div class="scr"><div class="body"><h1 class="h-title" tabindex="-1" style="font-size:28px">Profile</h1>'
  +'<div class="card row" style="gap:14px"><div style="width:52px;height:52px;border-radius:26px;background:var(--acs);display:flex;align-items:center;justify-content:center">'+ic('user',26,'var(--acc-ink)')+'</div><div><p class="t12 muted">Test account</p><p style="font-size:18px;font-weight:800">'+esc(S.tester)+'</p></div></div>'
  +'<div class="card" style="display:flex;flex-direction:column;gap:10px"><h2 class="t15" style="font-weight:800">Appearance</h2><div class="seg" role="group" aria-label="Theme">'+[['system','System'],['light','Light'],['dark','Dark']].map(function(x){return '<button data-a="setTheme" data-v="'+x[0]+'" aria-pressed="'+(S.theme===x[0])+'">'+x[1]+'</button>';}).join('')+'</div></div>'
+ +'<div class="card" style="display:flex;flex-direction:column;gap:10px"><h2 class="t15" style="font-weight:800">Live buggy data</h2><p id="lstat" class="t14 muted" role="status">'+esc(LIVE.msg)+'</p><label for="tburl" class="t12 muted">ThingsBoard address</label><input id="tburl" type="url" inputmode="url" autocomplete="off" placeholder="https://your-thingsboard.example.com" value="'+esc(S.cfg.url)+'"><label for="tbpub" class="t12 muted">Public ID</label><input id="tbpub" type="text" autocomplete="off" placeholder="Public customer ID" value="'+esc(S.cfg.pub)+'"><button class="btn btn-p" style="min-height:52px" data-a="tbsave">Save &amp; connect</button><button class="btn btn-s" data-a="tbsim">Use simulation</button><p class="t12 muted">Reads battery and speed from devices UTP_AV_01 to UTP_AV_05 through a Public customer. The address must start with https://.</p></div>'
  +'<div class="card" style="display:flex;flex-direction:column;gap:10px"><h2 class="t15" style="font-weight:800">Test report</h2><p class="t14 muted">Copies your test trips, ratings and issue notes so you can paste them to the project team.</p><button class="btn btn-p" style="min-height:52px" data-a="copy">Copy test report</button>'+(S.report?'<label for="rep" class="t12 muted">Copy it by hand</label><textarea id="rep" readonly style="height:120px">'+esc(S.report)+'</textarea>':'')+'</div>'
  +'<div class="card" style="display:flex;flex-direction:column;gap:10px"><h2 class="t15" style="font-weight:800">Test data</h2><p class="t14 muted">Removes every trip saved in this browser, including the samples.</p><button class="btn '+(S.confirmReset?'btn-eco':'btn-s')+'" style="'+(S.confirmReset?'color:var(--bad);border-color:var(--bad);background:var(--bads)':'')+'" data-a="reset">'+(S.confirmReset?'Tap again to delete everything':'Reset test data')+'</button></div>'
  +'<p class="t12 muted" style="text-align:center">SMARTDrive@UTP test build. Buggy positions and times are simulated: 1 minute passes every 2 seconds.</p></div>'+tabs('profile')+'</div>';}
@@ -2557,7 +2580,7 @@ var A={
  theme:function(){S.theme=dark()?'light':'dark';applyTheme();wr();render();},
  setTheme:function(v){S.theme=v;applyTheme();wr();render();},
  dest:function(v){S.draft.dest=+v;fixPickup();render();},
- toConfirm:function(){S.draft.buggy=pickBuggy();fixPickup();go('confirm');},
+ toConfirm:function(){var b=pickBuggy();if(!b){toast('No buggy is online right now. Try again in a moment.');return;}S.draft.buggy=b;fixPickup();go('confirm');},
  pickup:function(v){S.draft.pickup=+v;render();},
  pax:function(v){S.draft.pax=Math.max(1,Math.min(6,S.draft.pax+(+v)));render();},
  start:function(){var d=S.draft;S.ride={id:'TR'+Date.now().toString(36).slice(-5).toUpperCase(),dest:d.dest,pickup:d.pickup,pax:d.pax,buggy:d.buggy,etaTotal:STOPS[d.pickup].eta,etaLeft:STOPS[d.pickup].eta,rideTotal:rideMin(d.pickup,d.dest),rideLeft:rideMin(d.pickup,d.dest)};S.rating=4;S.tags=[0];S.issue='';S.stopReq=false;S.sent=false;go('track');toast('Test mode: 1 minute passes every 2 seconds.');},
@@ -2573,11 +2596,13 @@ var A={
  filter:function(v){S.filter=v;render();},
  copy:function(){var t=reportText();var ok=function(){toast('Test report copied.');};var fail=function(){S.report=t;render();var e=$('#rep');if(e){e.focus();e.select();}toast('Select the text and copy it.');};
   try{navigator.clipboard.writeText(t).then(ok,fail);}catch(e){fail();}},
+ tbsave:function(){var u=($('#tburl').value||'').trim(),p=($('#tbpub').value||'').trim();if(!/^https:\/\//i.test(u)&&!/^http:\/\/localhost/i.test(u)){LIVE.mode='error';LIVE.msg='The address must start with https://';applyLive();return;}if(p.length<8){LIVE.mode='error';LIVE.msg='Enter the Public ID from ThingsBoard.';applyLive();return;}S.cfg={url:u,pub:p};wr();connect();},
+ tbsim:function(){S.cfg={url:'',pub:''};wr();connect();render();},
  reset:function(){if(!S.confirmReset){S.confirmReset=true;render();return;}S.history=[];S.confirmReset=false;wr();toast('Test data deleted.');render();}
 };
 document.addEventListener('click',function(e){var b=e.target.closest('[data-a]');if(!b)return;var f=A[b.getAttribute('data-a')];if(f)f(b.getAttribute('data-v'));});
 document.addEventListener('input',function(e){if(e.target&&e.target.id==='issue')S.issue=e.target.value;});
-applyTheme();render();
+applyTheme();render();connect();
 })();
 </script>
 
